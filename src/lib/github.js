@@ -231,6 +231,10 @@ const FILE_CACHE = 'txt-relay:files:v1'
 const MIRROR_PREFIX = 'https://ghfast.top/'
 const MIRROR_FIRST_BYTE_TIMEOUT = 12000
 
+// 镜像支持 Range 分段请求且吞吐随并发线性叠加，大文件分段并发下载可成倍提速
+const PARALLEL_CHUNKS = 4
+const PARALLEL_MIN_SIZE = 2 * 1024 * 1024
+
 function rawUrl(config, item) {
   if (item.download_url) return item.download_url
   const branch = encodeURIComponent(config.branch || 'main')
@@ -322,6 +326,83 @@ async function readBlob(response, expectedSize, onProgress) {
   }
   return new Blob(chunks, { type: response.headers.get('content-type') || '' })
 }
+
+// 依据 item.size 把文件切成 count 段字节区间；文件太小或缺少大小时不分段
+function buildRanges(size, count = PARALLEL_CHUNKS) {
+  if (!Number.isFinite(size) || size < PARALLEL_MIN_SIZE || count <= 1) return null
+  const chunk = Math.floor(size / count)
+  const ranges = []
+  let start = 0
+  for (let i = 0; i < count - 1; i++) {
+    ranges.push({ start, end: start + chunk - 1 })
+    start += chunk
+  }
+  ranges.push({ start, end: size - 1 })
+  return ranges
+}
+
+// 首段探测已返回 206：其余分段并发请求，全部完成后按段序拼回完整 Blob
+async function readChunked(source, ranges, firstResponse, expectedSize, signal, onProgress) {
+  const received = new Array(ranges.length).fill(0)
+  const report = () => onProgress?.(received.reduce((sum, bytes) => sum + bytes, 0), expectedSize)
+
+  async function readChunkBody(response, index) {
+    if (!response.body) {
+      const blob = await response.blob()
+      received[index] = blob.size
+      report()
+      return blob
+    }
+    const reader = response.body.getReader()
+    const parts = []
+    let bytes = 0
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      parts.push(value)
+      bytes += value.length
+      received[index] = bytes
+      report()
+    }
+    return new Blob(parts, { type: response.headers.get('content-type') || '' })
+  }
+
+  // 分段共用一个内部控制器：任一段失败时中止其余在途请求
+  const controller = new AbortController()
+  const onAbort = () => controller.abort()
+  signal?.addEventListener('abort', onAbort)
+
+  try {
+    const tasks = [
+      readChunkBody(firstResponse, 0),
+      ...ranges.slice(1).map((range, i) =>
+        fetchWithFirstByteTimeout(
+          source.url,
+          {
+            headers: { ...source.headers, Range: `bytes=${range.start}-${range.end}` },
+            cache: 'no-store',
+            signal: controller.signal,
+          },
+          source.timeout,
+        ).then(response => {
+          if (!response || !response.ok || response.status !== 206) {
+            throw new Error('镜像分段请求失败')
+          }
+          return readChunkBody(response, i + 1)
+        }),
+      ),
+    ]
+    const blobs = await Promise.all(tasks)
+    return new Blob(blobs, { type: firstResponse.headers.get('content-type') || '' })
+  } catch (error) {
+    controller.abort()
+    if (error?.name === 'AbortError' && signal?.aborted) throw error
+    return null
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+  }
+}
+
 // 下载文件
 export async function downloadFile(config, item, options = {}) {
   const { signal, onProgress } = options
@@ -329,8 +410,14 @@ export async function downloadFile(config, item, options = {}) {
   if (cached) return cached
 
   // 依次尝试：镜像（快，超时即回退）→ GitHub API → 官方直链
+  const ranges = buildRanges(item.size)
   const sources = [
-    { url: `${MIRROR_PREFIX}${rawUrl(config, item)}`, headers: { Accept: '*/*' }, timeout: MIRROR_FIRST_BYTE_TIMEOUT },
+    {
+      url: `${MIRROR_PREFIX}${rawUrl(config, item)}`,
+      headers: { Accept: '*/*' },
+      timeout: MIRROR_FIRST_BYTE_TIMEOUT,
+      mirror: true,
+    },
     {
       url: contentUrl(config, item.path),
       headers: requestHeaders(config, { Accept: 'application/vnd.github.raw' }),
@@ -344,11 +431,17 @@ export async function downloadFile(config, item, options = {}) {
   let failure = null
 
   for (const source of sources) {
+    // 镜像大文件先用首段探测 Range 支持：返回 206 走分段并发，200 退回单流
+    const probeHeaders =
+      source.mirror && ranges
+        ? { ...source.headers, Range: `bytes=${ranges[0].start}-${ranges[0].end}` }
+        : source.headers
+
     let response
     try {
       response = await fetchWithFirstByteTimeout(
         source.url,
-        { headers: source.headers, cache: 'no-store', signal },
+        { headers: probeHeaders, cache: 'no-store', signal },
         source.timeout,
       )
     } catch (error) {
@@ -359,6 +452,15 @@ export async function downloadFile(config, item, options = {}) {
     if (!response) continue
 
     if (response.ok) {
+      if (source.mirror && ranges && response.status === 206) {
+        const blob = await readChunked(source, ranges, response, item.size, signal, onProgress)
+        if (blob) {
+          await writeCachedFile(config, item, blob)
+          return blob
+        }
+        // 分段失败，继续尝试下一个来源
+        continue
+      }
       const blob = await readBlob(response, item.size, onProgress)
       await writeCachedFile(config, item, blob)
       return blob

@@ -8,7 +8,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/throne24/upload_files?style=flat)](https://github.com/throne24/upload_files/stargazers)
 ![Vue 3](https://img.shields.io/badge/Vue-3-42b883)
 ![Vite](https://img.shields.io/badge/Vite-8-646CFF)
-![Vitest](https://img.shields.io/badge/Vitest-110%20passed-6E9F18)
+![Vitest](https://img.shields.io/badge/Vitest-116%20passed-6E9F18)
 
 [在线体验](https://throne24.github.io/upload_files/) · [快速开始](#快速开始) · [界面预览](#界面预览) · [部署指南](#部署与配置)
 
@@ -39,7 +39,7 @@
 - 按文档 / 表格 / 演示 / PDF / 文本 / 其他自动分类
 - 关键词搜索，按最近更新 / 名称 / 大小排序
 - 在线预览 TXT、MD、CSV、DOCX、PDF、XLS、XLSX；DOC、PPT、PPTX 仅下载
-- 下载显示实时进度与速度
+- 下载显示实时进度与速度；大于 2 MB 的文件走镜像 Range 分段并发（4 路），实测吞吐约提升 4 倍
 - 适配 390px 以上移动端
 
 ### 管理台（需令牌）
@@ -67,7 +67,7 @@ flowchart LR
 | 问题 | 做法 | 取舍 |
 | --- | --- | --- |
 | `fetch` 拿不到上传进度 | 用 `XMLHttpRequest` + `upload.onprogress` 发送 PUT | 放弃 fetch 的简洁，换取真实字节进度 |
-| 直连 GitHub 偶发缓慢或失败 | 下载按「公共加速镜像 → Contents API raw → `download_url`」三级回退，镜像 12 秒首字节超时（`AbortController`） | 提升弱网可用性，但依赖第三方镜像 |
+| 直连 GitHub 偶发缓慢或失败 | 下载按「公共加速镜像 → Contents API raw → `download_url`」三级回退，镜像 12 秒首字节超时（`AbortController`）；大文件对镜像先发首段 Range 探测，返回 206 即 4 路分段并发下载，不支持 Range 或分段失败时逐级回退单流 | 提升弱网可用性与大文件吞吐（实测 8.95 MB 约 3.7 秒），代价是依赖第三方镜像、逻辑略复杂 |
 | 同一文件反复下载 | `Cache Storage` 以 `owner/repo/sha/path` 为键缓存，写入时清理同路径旧版本；隐私模式或配额异常时静默回退网络 | 命中快且强一致，代价是占用本地存储 |
 | 预览库体积大 | `mammoth`、`xlsx`、`dompurify` 在打开预览时才动态 `import` | 首屏包不含解析库，首次预览多一次加载 |
 | DOCX / XLSX 转 HTML 后 `v-html` | 渲染前统一经 DOMPurify 清洗 | 防 XSS，代价是部分复杂样式被过滤 |
@@ -79,10 +79,10 @@ flowchart LR
 
 ## 质量保障
 
-- `pnpm test`：Vitest + happy-dom，6 个测试文件共 110 个用例，测试过程不访问网络
+- `pnpm test`：Vitest + happy-dom，6 个测试文件共 116 个用例，测试过程不访问网络
 - `pnpm test:coverage`：`src/lib/**` 行覆盖率 97.75%，分支覆盖率 92.09%，并配置了 80% 的覆盖率阈值
 - GitHub Actions 在构建前执行 `pnpm test:coverage`，测试或覆盖率不达标时不会部署
-- 重点覆盖：下载三级回退与全失败、镜像首字节超时、上传/下载主动取消、上传超时、目录 404 与分支写错、HTTP 状态映射、GBK 回退、缓存写入与旧版本清理
+- 重点覆盖：下载三级回退与全失败、镜像首字节超时、镜像 206 分段并发拼装与进度汇总、不支持 Range 回退单流、分段失败回退、上传/下载主动取消、上传超时、目录 404 与分支写错、HTTP 状态映射、GBK 回退、缓存写入与旧版本清理
 
 ## 快速开始
 
@@ -151,7 +151,7 @@ src/
 ├── router.js
 ├── site-config.js       默认数据仓库配置（fork 后改成自己的仓库）
 └── style.css
-tests/unit/              6 个测试文件，共 110 个用例
+tests/unit/              6 个测试文件，共 116 个用例
 .github/workflows/       Pages 自动部署
 docs/screenshots/        README 界面截图
 ```

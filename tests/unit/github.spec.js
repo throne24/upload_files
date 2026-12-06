@@ -70,6 +70,24 @@ function streamResponse(chunks, contentType = 'text/plain') {
   }
 }
 
+function rangeStreamResponse(chunks, status = 206, contentType = 'application/octet-stream') {
+  let index = 0
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    blob: vi.fn(),
+    body: {
+      getReader() {
+        return {
+          read: async () =>
+            index < chunks.length ? { done: false, value: chunks[index++] } : { done: true },
+        }
+      },
+    },
+    headers: { get: () => contentType },
+  }
+}
+
 class FakeXHR {
   static instances = []
 
@@ -663,6 +681,141 @@ describe('downloadFile', () => {
     expect(putResponse.headers.get('X-Relay-Path')).toBe(encodeURIComponent('files/a.txt'))
     expect(del).toHaveBeenCalledWith(expect.objectContaining({ url: oldKey }))
     expect(del).not.toHaveBeenCalledWith(expect.objectContaining({ url: otherKey }))
+  })
+})
+
+describe('分段并发下载', () => {
+  // 3MB+7，超过 2MB 分段阈值；按 4 段切分后的字节区间
+  const bigItem = { ...fileItem, size: 3 * 1024 * 1024 + 7 }
+  const ranges = [
+    { start: 0, end: 786432 },
+    { start: 786433, end: 1572865 },
+    { start: 1572866, end: 2359298 },
+    { start: 2359299, end: 3145734 },
+  ]
+
+  it('镜像返回 206 时发起 4 段并发请求并按段序拼回 Blob', async () => {
+    const onProgress = vi.fn()
+    fetchMock.mockImplementation((url, init) => {
+      const range = init.headers.Range || 'bytes=-1--1'
+      const index = ranges.findIndex(r => `bytes=${r.start}-${r.end}` === range)
+      return Promise.resolve(rangeStreamResponse([new Uint8Array([index + 1])]))
+    })
+
+    const blob = await downloadFile(config, bigItem, { onProgress })
+
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    for (const r of ranges) {
+      expect(
+        fetchMock.mock.calls.some(call => call[1].headers.Range === `bytes=${r.start}-${r.end}`),
+      ).toBe(true)
+    }
+    expect(blob.size).toBe(4)
+    expect(Array.from(new Uint8Array(await blob.arrayBuffer()))).toEqual([1, 2, 3, 4])
+    expect(onProgress).toHaveBeenLastCalledWith(4, bigItem.size)
+  })
+
+  it('镜像不支持 Range（返回 200）时退回单流读取完整响应', async () => {
+    const blob = new Blob(['whole file'])
+    fetchMock.mockResolvedValueOnce(blobResponse(blob))
+
+    const result = await downloadFile(config, bigItem)
+
+    expect(result).toBe(blob)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][1].headers.Range).toBe('bytes=0-786432')
+  })
+
+  it('小文件不携带 Range 头，走单流下载', async () => {
+    const blob = new Blob(['tiny'])
+    fetchMock.mockResolvedValueOnce(blobResponse(blob))
+
+    const result = await downloadFile(config, fileItem)
+
+    expect(result).toBe(blob)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][1].headers.Range).toBeUndefined()
+  })
+
+  it('任一分段失败时回退 GitHub API 单流', async () => {
+    const apiBlob = new Blob(['api fallback'])
+    fetchMock
+      .mockResolvedValueOnce(rangeStreamResponse([new Uint8Array([1])]))
+      .mockResolvedValueOnce(rangeStreamResponse([new Uint8Array([2])]))
+      .mockResolvedValueOnce(jsonResponse(500, { message: 'mirror down' }))
+      .mockResolvedValueOnce(rangeStreamResponse([new Uint8Array([4])]))
+      .mockResolvedValueOnce(blobResponse(apiBlob))
+
+    const result = await downloadFile(config, bigItem)
+
+    expect(result).toBe(apiBlob)
+    expect(fetchMock).toHaveBeenCalledTimes(5)
+    expect(fetchMock.mock.calls[4][0]).toBe(
+      'https://api.github.com/repos/user/repo/contents/files/a.txt?ref=main',
+    )
+    expect(fetchMock.mock.calls[4][1].headers.Accept).toBe('application/vnd.github.raw')
+  })
+
+  it('分段下载中用户取消时抛出 AbortError', async () => {
+    const controller = new AbortController()
+    let startRead
+    const reading = new Promise(resolve => {
+      startRead = resolve
+    })
+
+    fetchMock.mockImplementation((url, init) =>
+      Promise.resolve({
+        ok: true,
+        status: 206,
+        blob: vi.fn(),
+        headers: { get: () => 'application/octet-stream' },
+        body: {
+          getReader: () => ({
+            read: () => {
+              startRead()
+              return new Promise((resolve, reject) => {
+                init.signal.addEventListener('abort', () => {
+                  const error = new Error('aborted')
+                  error.name = 'AbortError'
+                  reject(error)
+                })
+              })
+            },
+          }),
+        },
+      }),
+    )
+
+    const promise = downloadFile(config, bigItem, {
+      signal: controller.signal,
+      onProgress: () => {},
+    })
+    await reading
+    controller.abort()
+
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('分段下载完成后写入缓存', async () => {
+    const cacheBase = `${location.origin}/__file-cache/user/repo/`
+    const put = vi.fn().mockResolvedValue(undefined)
+    const cache = {
+      put,
+      delete: vi.fn().mockResolvedValue(true),
+      keys: vi.fn().mockResolvedValue([]),
+      match: vi.fn().mockResolvedValue(null),
+    }
+    vi.stubGlobal('caches', { open: vi.fn().mockResolvedValue(cache) })
+    fetchMock.mockImplementation((url, init) => {
+      const range = init.headers.Range || 'bytes=-1--1'
+      const index = ranges.findIndex(r => `bytes=${r.start}-${r.end}` === range)
+      return Promise.resolve(rangeStreamResponse([new Uint8Array([index + 1])]))
+    })
+
+    await downloadFile(config, bigItem)
+
+    expect(put).toHaveBeenCalledTimes(1)
+    expect(put.mock.calls[0][0]).toBe(`${cacheBase}sha-a/files/a.txt`)
   })
 })
 
