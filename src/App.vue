@@ -34,7 +34,15 @@ onBeforeUnmount(() => {
 
     <RouterView />
 
-    <footer class="site-foot">© 纷乱世界不了解</footer>
+    <footer class="site-foot">
+      <span>© 纷乱世界不了解</span>
+      <a
+        class="filing-link"
+        href="https://beian.miit.gov.cn"
+        target="_blank"
+        rel="noopener noreferrer"
+      >粤ICP备2026217738号</a>
+    </footer>
   </div>
 
   <ToastStack />
