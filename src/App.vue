@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted } from 'vue'
 import { RouterLink, RouterView } from 'vue-router'
 import ToastStack from './components/ToastStack.vue'
+import beianIcon from './assets/beian-icon.png'
 
 // 防止把文件拖到页面空白处时，浏览器直接打开文件
 function blockWindowDrop(event) {
@@ -42,6 +43,15 @@ onBeforeUnmount(() => {
         target="_blank"
         rel="noopener noreferrer"
       >粤ICP备2026217738号</a>
+      <a
+        class="filing-link police-link"
+        href="https://beian.mps.gov.cn/#/query/webSearch?code=44538102000179"
+        target="_blank"
+        rel="noreferrer"
+      >
+        <img :src="beianIcon" alt="" aria-hidden="true" />
+        <span>粤公网安备44538102000179号</span>
+      </a>
     </footer>
   </div>
 

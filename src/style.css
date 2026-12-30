@@ -349,6 +349,19 @@ input {
   border-radius: 2px;
 }
 
+.police-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.police-link img {
+  width: 14px;
+  height: auto;
+  flex-shrink: 0;
+}
+
 .spinner {
   display: inline-block;
   width: 13px;
