@@ -211,25 +211,6 @@ async function testConnection() {
         </button>
         <button type="submit" class="btn primary">保存设置</button>
       </div>
-
-      <details class="help">
-        <summary>如何获取令牌？</summary>
-        <ol>
-          <li>
-            打开
-            <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">
-              GitHub 令牌创建页
-            </a>
-            。
-          </li>
-          <li>Token name 随意填写，Expiration 建议选 90 天或更久。</li>
-          <li>Repository access 选「Only select repositories」，勾选存放文件的仓库（不是代码仓库）。</li>
-          <li>Repository permissions 中把「Contents」改为「Read and write」，生成后复制令牌粘贴到上方。</li>
-        </ol>
-        <p class="help-note">
-          仓库需要是 Public（公开）：GitHub Pages 对私有仓库需要付费账户，另一台电脑也无法免登录访问。
-        </p>
-      </details>
     </form>
   </dialog>
 </template>
@@ -381,39 +362,6 @@ async function testConnection() {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
-}
-
-.help {
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
-  font-size: 13px;
-  color: var(--text-2);
-}
-
-.help summary {
-  cursor: pointer;
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.help ol {
-  margin: 10px 0 0;
-  padding-left: 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  line-height: 1.6;
-}
-
-.help a {
-  color: var(--accent);
-}
-
-.help-note {
-  margin-top: 10px;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--text-3);
 }
 
 @media (max-width: 560px) {
